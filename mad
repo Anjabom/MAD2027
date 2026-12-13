@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# MAD 팀이 쓰는 유일한 명령. 인자 없이 실행하면 사용법을 보여 준다.
+#   노트북: 내 PC 터미널에서 ./mad dev 로 컨테이너에 들어간 뒤 나머지 명령을 쓴다.
+#   Orin:   컨테이너 없이 바로 ./mad build, ./mad run 등을 쓴다 (orin/setup_orin.sh 로 설치).
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+
+IMAGE=ghcr.io/mad2027/mad-dev:humble
+CONTAINER=mad-dev
+ROS_DISTRO=${ROS_DISTRO:-humble}
+
+usage() {
+  cat <<'EOF'
+사용법: ./mad <명령> [인자]
+
+  ./mad dev               개발 컨테이너에 들어간다 (노트북 전용, 이미 떠 있으면 그 안으로)
+  ./mad build [패키지]    빌드. 패키지를 주면 그 패키지와 의존 패키지만
+  ./mad test [패키지]     빌드 후 테스트하고 결과를 요약
+  ./mad run [이름] [인자] 실행. 기본은 system (mad_bringup/launch/<이름>.launch.py)
+                          예) ./mad run   ./mad run system use_sim_time:=true
+  ./mad record [이름]     공통 토픽을 bags/<이름>_<시각> 에 mcap 으로 녹화
+
+dev 는 내 PC 터미널에서, 나머지는 컨테이너 안이나 Orin 에서 실행한다.
+EOF
+}
+
+# 지금 어디서 실행 중인지: container(개발 컨테이너) / orin / host(노트북 터미널)
+where() {
+  if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+    echo container
+  elif [ -f /etc/nv_tegra_release ]; then
+    echo orin
+  else
+    echo host
+  fi
+}
+
+# build/test/run/record 는 ROS 가 설치된 곳(컨테이너, Orin)에서만
+need_ros() {
+  if [ "$(where)" = host ]; then
+    echo "❌ './mad $1' 은 개발 컨테이너 안에서 실행합니다. 지금은 내 PC 터미널입니다." >&2
+    echo "   먼저 ./mad dev 로 컨테이너에 들어간 뒤 같은 명령을 다시 실행하세요." >&2
+    exit 1
+  fi
+  if [ ! -f "/opt/ros/$ROS_DISTRO/setup.bash" ]; then
+    echo "❌ ROS 2 $ROS_DISTRO 가 설치되어 있지 않습니다 (/opt/ros/$ROS_DISTRO)." >&2
+    echo "   Orin 이면 ./orin/setup_orin.sh 를 먼저 실행하세요." >&2
+    exit 1
+  fi
+  # ROS 설정 파일은 정의되지 않은 변수를 읽으므로 set -u 를 잠시 끈다
+  set +u
+  # shellcheck disable=SC1090
+  source "/opt/ros/$ROS_DISTRO/setup.bash"
+  # shellcheck disable=SC1091
+  [ -f install/setup.bash ] && source install/setup.bash
+  set -u
+}
+
+cmd_dev() {
+  case "$(where)" in
+    container) echo "이미 개발 컨테이너 안입니다. 바로 ./mad build 등을 실행하세요."; exit 0 ;;
+    orin) echo "Orin 에서는 컨테이너를 쓰지 않습니다. 바로 ./mad build 등을 실행하세요."; exit 0 ;;
+  esac
+  if ! command -v docker >/dev/null; then
+    echo "❌ Docker 가 설치되어 있지 않습니다. README 의 '설치' 를 따라 설치하세요." >&2
+    exit 1
+  fi
+
+  local tty=(-i)
+  [ -t 0 ] && tty=(-it)
+
+  # 이미 떠 있으면 그 안으로 들어간다
+  if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    exec docker exec "${tty[@]}" -w /ws "$CONTAINER" "${@:-bash}"
+  fi
+
+  # 최신 이미지를 받는다. 인터넷이 없으면 가지고 있는 이미지를 쓰고, 그것도 없으면 직접 만든다.
+  echo "개발 이미지 확인 중: $IMAGE"
+  if ! docker pull -q "$IMAGE" >/dev/null 2>&1; then
+    if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      echo "⚠️  최신 이미지를 받지 못해 가지고 있는 이미지로 시작합니다." >&2
+    else
+      echo "이미지를 받지 못해 직접 만듭니다 (처음 한 번, 수십 분 걸림)." >&2
+      docker build -t "$IMAGE" -f docker/Dockerfile .
+    fi
+  fi
+
+  local args=(--rm "${tty[@]}" --name "$CONTAINER" --hostname "$CONTAINER"
+    --network host --ipc host
+    -v "$PWD:/ws" -w /ws
+    -e "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}"
+    # USB 장치(센서, 아두이노): 컨테이너를 띄운 뒤 꽂아도 보이도록 /dev 전체를 연결
+    --privileged -v /dev:/dev)
+
+  # 화면(rviz2): 우분투 X11, 윈도우 WSLg
+  if [ -n "${DISPLAY:-}" ]; then
+    args+=(-e "DISPLAY=$DISPLAY" -v /tmp/.X11-unix:/tmp/.X11-unix)
+    command -v xhost >/dev/null && xhost +local: >/dev/null 2>&1 || true
+  fi
+  [ -d /mnt/wslg ] && args+=(-v /mnt/wslg:/mnt/wslg -e WAYLAND_DISPLAY -e XDG_RUNTIME_DIR -e PULSE_SERVER)
+
+  # NVIDIA GPU: 드라이버와 NVIDIA Container Toolkit 이 있으면 연결
+  if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 \
+     && { command -v nvidia-ctk >/dev/null || docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; }; then
+    args+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
+  fi
+
+  exec docker run "${args[@]}" "$IMAGE" "${@:-bash}"
+}
+
+cmd_build() {
+  need_ros build
+  local sel=()
+  [ $# -gt 0 ] && sel=(--packages-up-to "$@")
+  colcon build --symlink-install "${sel[@]}"
+}
+
+cmd_test() {
+  cmd_build "$@"
+  local sel=()
+  [ $# -gt 0 ] && sel=(--packages-select "$@")
+  colcon test "${sel[@]}"
+  echo
+  echo "── 테스트 결과 ──"
+  # 패키지를 주면 그 패키지의 결과만 본다 (다른 패키지의 지난 결과가 섞이지 않도록)
+  local ok=true p
+  if [ $# -eq 0 ]; then
+    colcon test-result --verbose || ok=false
+  else
+    for p in "$@"; do
+      colcon test-result --verbose --test-result-base "build/$p" || ok=false
+    done
+  fi
+  if [ "$ok" = true ]; then
+    echo "✅ 테스트 통과"
+  else
+    echo "❌ 실패한 테스트가 있습니다. 위의 내용을 확인하세요 (자세한 기록: log/latest_test)." >&2
+    exit 1
+  fi
+}
+
+cmd_run() {
+  need_ros run
+  local name=system
+  if [ $# -gt 0 ] && [[ "$1" != *:=* ]]; then
+    name=${1%.launch.py}
+    shift
+  fi
+  if [ ! -f install/setup.bash ]; then
+    echo "❌ 아직 빌드하지 않았습니다. ./mad build 를 먼저 실행하세요." >&2
+    exit 1
+  fi
+  local dir
+  dir=$(ros2 pkg prefix mad_bringup)/share/mad_bringup/launch
+  if [ ! -f "$dir/$name.launch.py" ]; then
+    echo "❌ 실행 파일이 없습니다: mad_bringup/launch/$name.launch.py" >&2
+    echo "   쓸 수 있는 이름: $(find "$dir" -name '*.launch.py' -printf '%f\n' | sed 's/\.launch\.py$//' | sort | xargs)" >&2
+    exit 1
+  fi
+  exec ros2 launch mad_bringup "$name.launch.py" "$@"
+}
+
+cmd_record() {
+  need_ros record
+  local out
+  out=bags/${1:-drive}_$(date +%Y%m%d_%H%M%S)
+  # 녹화 토픽: 융합 입력 목록 + 좌표 변환 + 노드 상태 + EXTRA_TOPICS(공백 구분)
+  local topics
+  mapfile -t topics < <(python3 - <<'PY'
+import yaml
+data = yaml.safe_load(open("src/fusion/mad_fusion/config/fusion_inputs.yaml", encoding="utf-8")) or {}
+for item in data.get("inputs") or []:
+    print(item["topic"])
+PY
+  )
+  local extra
+  read -ra extra <<< "${EXTRA_TOPICS:-}"
+  topics+=(/tf /tf_static /system/status "${extra[@]}")
+  mkdir -p bags
+  echo "녹화: $out (Ctrl+C 로 끝냄)"
+  printf '  %s\n' "${topics[@]}"
+  exec ros2 bag record -s mcap -o "$out" "${topics[@]}"
+}
+
+case "${1:-}" in
+  dev | build | test | run | record)
+    c=$1
+    shift
+    "cmd_$c" "$@"
+    ;;
+  "" | -h | --help | help) usage ;;
+  *)
+    echo "❌ 알 수 없는 명령: $1" >&2
+    echo >&2
+    usage >&2
+    exit 1
+    ;;
+esac
