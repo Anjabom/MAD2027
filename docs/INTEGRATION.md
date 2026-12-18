@@ -54,12 +54,28 @@ inputs:
 | 전체 | `./mad run` | `TEAM_LAUNCHES` 전체 |
 | 제어만 (1/5 카) | `./mad run system only:=control` | 제어 노드 + 상태 감시 + TF. 바퀴를 띄우고 시험 (`src/control/README.md`) |
 | 금색차 | 위 명령 뒤에 `vehicle:=xe26` | 금색차 장착 위치 (`static_tf/xe26.yaml`). 기본은 1/5 스케일카 `scale5` |
+| 시뮬레이터 입력 | 위 명령 뒤에 `source:=sim` (차량 거동도 시뮬레이터) / `source:=hil` (액추에이터는 실물) | `mad_sim` 이 실차 드라이버와 같은 토픽으로 발행. 팀 런치는 `source` 가 `real` 이 아니면 자기 드라이버를 띄우지 않는다 |
+| 뷰어로 보기 | 위 명령 뒤에 `viewer:=true` | 차량 모델(`vehicle/<차량>.yaml` 의 차체 상자) + 뷰어 연결(`foxglove_bridge`, 포트 8765) |
 
 - `only:=` 에는 팀 이름(camera, gps, lidar, control, fusion)이나 `TEAM_LAUNCHES` 의 패키지 이름을 씁니다. 오타는 바로 오류로 알려 줍니다.
+- 팀 런치는 `use_sim_time`, `vehicle`, `source` 인자를 받습니다. 센서 팀 런치는 `source:=real` 일 때만 드라이버(nmea, ouster, usb_cam 등)를 띄우고, 처리 노드는 언제나 띄웁니다. 그래야 실차·시뮬레이션·HIL 에서 같은 노드 코드가 돕니다 (41번 계획서 1장 핵심 원칙).
 - `vehicle:=` 은 팀 런치에도 넘어갑니다. 제어는 `control_driver/config/<차량>.yaml` 을 고르고, 그 차량의 설정이 없으면(지금은 `xe26`) 제어만 빠지고 나머지는 뜹니다.
 - **rosbag 재생(`use_sim_time:=true`) 때는 제어를 띄우지 않습니다.** 녹화 데이터를 보다가 실제 차가 움직이지 않게 하기 위해서입니다. 꼭 필요하면 `only:=control,...` 로 이름을 직접 적습니다.
 - 상태 감시(`system_monitor`)는 항상 같이 뜹니다. 다른 터미널에서 `ros2 topic echo /system/status` 로 각 노드 상태를 봅니다.
 - 런치 없이 드라이버 하나만 직접 띄워도 됩니다 (예: `ros2 run nmea_navsat_driver nmea_serial_driver --ros-args -p port:=/dev/gps -p baud:=115200`). 그때는 TF·상태 감시가 없습니다.
+
+### 뷰어로 보기 (41번 계획서 4.6절, 9.2절 1단계)
+
+`viewer:=true` 를 붙이면 차량 모델과 `foxglove_bridge` 가 같이 뜹니다. 노트북·태블릿의 Foxglove 계열 뷰어(오픈소스 판 Lichtblick 등)에서 **Open connection → Foxglove WebSocket** 으로 `ws://<Orin 또는 내 PC 주소>:8765` 에 접속합니다. 녹화 파일(mcap)은 같은 뷰어에서 파일로 열어 재생합니다.
+
+```bash
+./mad run system viewer:=true                          # 실차·센서
+./mad run system use_sim_time:=true viewer:=true       # 녹화 재생과 함께
+```
+
+- 3D 패널에서 고정 프레임을 `base_link`(또는 `map`)로 두면 차체 상자와 센서 TF 가 보입니다. 화면에 올릴 요소와 팀별 순서는 계획서 4.6절 표를 따릅니다.
+- 연산 장치 상태(녹화 공간, 온도, 부하, 메모리)는 `/system/status` 의 `team: system` 메시지로 나옵니다.
+- 차량 제원(휠베이스, 최대 조향 등)은 `src/bringup/mad_bringup/config/vehicle/<차량>.yaml` 에 있습니다. 시간·파라미터 버전·녹화·지표 규칙은 [DATA_RULES.md](DATA_RULES.md).
 
 ### 융합 시험
 
@@ -78,18 +94,23 @@ inputs:
 ```bash
 # 터미널 1: 전체 시스템 실행
 ./mad run
-# 터미널 2: 녹화 (Ctrl+C 로 끝냄) → bags/school_loop_<시각>/
-./mad record school_loop
+# 터미널 2: 녹화 (Ctrl+C 로 끝냄) → bags/<날짜_시각>_school_loop_20kmh_v3/
+./mad record school_loop_20kmh_v3
 ```
 
-녹화 토픽은 `fusion_inputs.yaml` 의 입력 + `/tf` `/tf_static` `/system/status` 입니다. 더 넣으려면 `EXTRA_TOPICS="/camera/image_raw /scan" ./mad record 이름`.
-녹화 파일은 git 에 올리지 않고 팀 공유 드라이브에 올립니다.
+녹화 규칙 (41번 계획서 8.3절):
+- 이름은 `장소_코스_속도_파라미터버전` 으로 적는다. 날짜·시각은 자동으로 앞에 붙는다.
+- 녹화 토픽은 `src/bringup/mad_bringup/config/record_topics.yaml`(공통 토픽 + 드라이버 출력) + `fusion_inputs.yaml` 의 입력이다. 더 넣으려면 `EXTRA_TOPICS="/my/topic" ./mad record 이름`.
+- 상시 녹화에는 압축 영상(`/camera/image_raw/compressed`)과 라이다 원시 패킷(`/ouster/lidar_packets`)만 넣는다. 학습용 원본 영상·점군은 필요한 구간만 `./mad record 이름 --raw` 로 따로 녹화한다.
+- Orin 에서는 녹화 파일을 eMMC 가 아니라 NVMe 에 둔다: `export MAD_BAG_DIR=<NVMe 폴더>` (~/.bashrc 에 넣어 두면 편하다).
+- 남은 용량이 100GB 아래면 `./mad record` 가 경고한다. 시험이 끝나면 녹화 파일을 팀 공유 드라이브로 옮기고 Orin 에서 지운다. git 에는 올리지 않는다.
+- 녹화마다 주행 기록을 남기고, 지표는 `ros2 run mad_metrics mad_metrics <녹화>` 로 계산한다 ([DATA_RULES.md](DATA_RULES.md)).
 
 ## 3단계. 녹화 데이터로 융합 개발 (노트북)
 
 ```bash
 # 컨테이너 터미널 1: 녹화 재생 (--clock: bag 의 시각을 /clock 으로 발행)
-ros2 bag play bags/school_loop_... --clock --loop
+ros2 bag play bags/<날짜_시각>_school_loop_20kmh_v3 --clock --loop
 # 컨테이너 터미널 2: bag 시각으로 실행
 ./mad run system use_sim_time:=true
 ```

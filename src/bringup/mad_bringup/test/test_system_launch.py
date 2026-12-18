@@ -33,6 +33,9 @@ def make_share(tmp_path: Path, static_tf: dict[str, str], watched: str = "topics
     (tmp_path / "config" / "watched_topics.yaml").write_text(watched, encoding="utf-8")
     for vehicle, text in static_tf.items():
         (tmp_path / "config" / "static_tf" / f"{vehicle}.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / "config" / "vehicle").mkdir()
+    for spec in (PKG / "config" / "vehicle").glob("*.yaml"):
+        (tmp_path / "config" / "vehicle" / spec.name).write_text(spec.read_text(encoding="utf-8"), encoding="utf-8")
     return tmp_path
 
 
@@ -57,7 +60,14 @@ def test_system_launch_with_static_tf(monkeypatch, tmp_path):
     from launch_ros.actions import Node
 
     entities, actions = expand(module)
-    assert [a.name for a in entities if isinstance(a, DeclareLaunchArgument)] == ["use_sim_time", "vehicle", "only"]
+    assert [a.name for a in entities if isinstance(a, DeclareLaunchArgument)] == [
+        "use_sim_time",
+        "vehicle",
+        "only",
+        "source",
+        "viewer",
+        "viewer_port",
+    ]
     nodes = [a for a in actions if isinstance(a, Node)]
     assert [n.node_executable for n in nodes] == ["system_monitor", "static_transform_publisher"]
     # 요약 로그 1개 + TEAM_LAUNCHES 의 미설치 패키지는 오류 없이 건너뜀 로그
@@ -121,7 +131,7 @@ def generate_launch_description():
 """
 
 
-def included_packages(actions, packages=("mad_fusion", "control_driver")) -> dict[str, dict[str, str]]:
+def included_packages(actions, packages=("mad_fusion", "control_driver", "mad_sim")) -> dict[str, dict[str, str]]:
     """IncludeLaunchDescription → {패키지: 넘긴 런치 인자}. 경로 안의 패키지 폴더 이름으로 구분한다."""
     from launch import LaunchContext
     from launch.actions import IncludeLaunchDescription
@@ -169,9 +179,52 @@ def test_team_launches_get_vehicle_and_sim_time(monkeypatch, tmp_path):
     module = load_launch(monkeypatch, share, installed)
 
     included = included_packages(expand(module, vehicle="xe26")[1])
-    assert included["control_driver"] == {"use_sim_time": "false", "vehicle": "xe26"}
+    assert included["control_driver"] == {"use_sim_time": "false", "vehicle": "xe26", "source": "real"}
     assert included["mad_fusion"]["vehicle"] == "xe26"
 
     included = included_packages(expand(module, use_sim_time="true")[1])
     assert "control_driver" not in included and "mad_fusion" in included
     assert "control_driver" in included_packages(expand(module, use_sim_time="true", only="control,fusion")[1])
+
+
+def test_viewer_adds_model_and_bridge(monkeypatch, tmp_path):
+    module = load_launch(monkeypatch, make_share(tmp_path, {"scale5": "static_transforms: []\n", "xe26": "static_transforms: []\n"}))
+    from launch_ros.actions import Node
+
+    def executables(**configs):
+        return [a.node_executable for a in expand(module, **configs)[1] if isinstance(a, Node)]
+
+    assert executables() == ["system_monitor"]  # 기본은 뷰어 없음
+    assert executables(viewer="true", vehicle="xe26") == ["system_monitor", "robot_state_publisher", "foxglove_bridge"]
+
+
+def test_source_sim_and_hil(monkeypatch, tmp_path):
+    share = make_share(tmp_path / "bringup", {"scale5": "static_transforms: []\n"})
+    installed = {}
+    for package, launch_file in [("mad_fusion", "fusion.launch.py"), ("control_driver", "control.launch.py"), ("mad_sim", "sim.launch.py")]:
+        pkg_share = tmp_path / package
+        (pkg_share / "launch").mkdir(parents=True)
+        (pkg_share / "launch" / launch_file).write_text(EMPTY_LAUNCH, encoding="utf-8")
+        installed[package] = str(pkg_share)
+    module = load_launch(monkeypatch, share, installed)
+
+    real = included_packages(expand(module)[1])
+    assert "mad_sim" not in real and real["mad_fusion"]["source"] == "real"
+
+    sim = included_packages(expand(module, source="sim")[1])
+    assert sim["mad_sim"]["mode"] == "sim"
+    assert "control_driver" not in sim  # 차량 거동도 시뮬레이터
+    assert sim["mad_fusion"]["source"] == "sim"
+
+    hil = included_packages(expand(module, source="hil")[1])
+    assert hil["mad_sim"]["mode"] == "hil"
+    assert "control_driver" in hil  # 액추에이터는 실물
+
+    with pytest.raises(ValueError, match="real, sim, hil"):
+        expand(module, source="carmaker")
+
+
+def test_source_sim_needs_mad_sim(monkeypatch, tmp_path):
+    module = load_launch(monkeypatch, make_share(tmp_path, {"scale5": "static_transforms: []\n"}))
+    with pytest.raises(ValueError, match="mad_sim"):
+        expand(module, source="sim")
