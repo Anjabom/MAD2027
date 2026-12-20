@@ -37,7 +37,21 @@ sudo usermod -aG docker $USER
 ### 윈도우 10/11 노트북 (WSL2)
 
 1. PowerShell 을 관리자 권한으로 열고 `wsl --install -d Ubuntu-22.04` → 재부팅 → 우분투 창에서 사용자 이름·비밀번호를 만듭니다.
+
+   > ⚠️ **막혔을 때 (새 PC 에서 흔함)**: 윈도우에 들어 있는 WSL 이 오래된 버전이면 `잘못된 배포 이름: 'Ubuntu-22.04'` 오류가 나거나, `wsl --update` 가 업데이트 없이 도움말만 출력합니다. 이때는 WSL 부터 최신으로 설치합니다.
+   >
+   > ```powershell
+   > wsl --install --no-distribution --web-download
+   > ```
+   >
+   > - 설치율이 `0.0%` 에서 몇 분째 멈추면 `Ctrl+C` 로 끊고 위 명령(`--web-download`)을 다시 실행합니다. 그래도 안 되면 [WSL 릴리스 페이지](https://github.com/microsoft/WSL/releases/latest)에서 `wsl.<버전>.x64.msi` 를 받아 직접 설치합니다.
+   > - 설치 후 **재부팅**하고 `wsl --update` → `wsl --list --online` 으로 `Ubuntu-22.04` 가 목록에 있는지 확인한 뒤 `wsl --install -d Ubuntu-22.04` 를 다시 실행합니다.
+   > - 학교·회사 네트워크나 VPN 이 Microsoft 서버를 막으면 멈출 수 있으니 휴대폰 핫스팟으로 바꿔 보세요. BIOS 에서 가상화(Intel VT-x / AMD SVM)가 켜져 있어야 하고, 윈도우 10 은 버전 2004(빌드 19041) 이상이어야 합니다.
+   > - 그래도 안 되면 Microsoft Store 에서 **Ubuntu 22.04.5 LTS** 를 직접 설치해도 됩니다.
 2. [Docker Desktop](https://www.docker.com/products/docker-desktop/) 을 설치하고 Settings → Resources → WSL Integration 에서 **Ubuntu-22.04** 를 켭니다.
+
+   > ⚠️ **주의**: Settings → General → **Start Docker Desktop when you sign in to your computer** 도 켭니다. 꺼져 있으면 VS Code 가 Docker 보다 먼저 열려 개발 컨테이너 연결에 실패합니다. 이 설정은 윈도우 PC 마다 직접 켜야 합니다 (컨테이너 이미지에는 담을 수 없습니다). 로그인 직후에는 Docker 가 다 켜진 뒤 VS Code 를 여세요. Docker Desktop 이 꺼져 있으면 VS Code 가 대신 켜게 두지 말고 **시작 메뉴에서 직접** 켜세요. VS Code 가 켠 Docker 는 VS Code 창을 닫을 때 함께 꺼질 수 있습니다.
+
 3. 이후 명령은 모두 시작 메뉴의 **Ubuntu 22.04** 터미널에서 합니다. 저장소는 반드시 리눅스 홈(`~`)에 받습니다. `C:\`(`/mnt/c`) 아래에 받으면 매우 느립니다.
    ```bash
    git config --global core.autocrlf input
@@ -376,6 +390,7 @@ arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200                   # 시�
 | 증상 | 해결 |
 |---|---|
 | `permission denied ... docker.sock` | `sudo usermod -aG docker $USER` 후 로그아웃·로그인 |
+| VS Code 개발 컨테이너 연결에서 `failed to connect to the docker API` 또는 `Cannot connect to the Docker daemon` (윈도우) | VS Code 창을 모두 닫고, 시작 메뉴에서 **Docker Desktop** 을 켜서 다 뜬 뒤 VS Code 를 다시 연다. 1장 윈도우 설치의 주의도 확인 |
 | `./mad build` 가 "컨테이너 안에서 실행" 이라고 함 | 먼저 `./mad dev` 로 들어간다 |
 | 다른 사람 토픽이 보임 | `echo $ROS_DOMAIN_ID` 를 확인하고 내 번호로 바꾼 뒤 컨테이너를 다시 연다 |
 | rviz2 화면이 안 뜸 (우분투) | 내 PC 터미널에서 `xhost +local:` 후 `cd ~/mad2027 && ./mad dev` |
