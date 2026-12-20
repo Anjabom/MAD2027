@@ -38,6 +38,9 @@ sudo usermod -aG docker $USER
 
 1. PowerShell 을 관리자 권한으로 열고 `wsl --install -d Ubuntu-22.04` → 재부팅 → 우분투 창에서 사용자 이름·비밀번호를 만듭니다.
 2. [Docker Desktop](https://www.docker.com/products/docker-desktop/) 을 설치하고 Settings → Resources → WSL Integration 에서 **Ubuntu-22.04** 를 켭니다.
+
+   > ⚠️ **주의**: Settings → General → **Start Docker Desktop when you sign in to your computer** 도 켭니다. 꺼져 있으면 VS Code 가 Docker 보다 먼저 열려 개발 컨테이너 연결에 실패합니다. 이 설정은 윈도우 PC 마다 직접 켜야 합니다 (컨테이너 이미지에는 담을 수 없습니다). 로그인 직후에는 Docker 가 다 켜진 뒤 VS Code 를 여세요. Docker Desktop 이 꺼져 있으면 VS Code 가 대신 켜게 두지 말고 **시작 메뉴에서 직접** 켜세요. VS Code 가 켠 Docker 는 VS Code 창을 닫을 때 함께 꺼질 수 있습니다.
+
 3. 이후 명령은 모두 시작 메뉴의 **Ubuntu 22.04** 터미널에서 합니다. 저장소는 반드시 리눅스 홈(`~`)에 받습니다. `C:\`(`/mnt/c`) 아래에 받으면 매우 느립니다.
    ```bash
    git config --global core.autocrlf input
@@ -374,6 +377,7 @@ arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200                   # 시�
 | 증상 | 해결 |
 |---|---|
 | `permission denied ... docker.sock` | `sudo usermod -aG docker $USER` 후 로그아웃·로그인 |
+| VS Code 개발 컨테이너 연결에서 `failed to connect to the docker API` 또는 `Cannot connect to the Docker daemon` (윈도우) | VS Code 창을 모두 닫고, 시작 메뉴에서 **Docker Desktop** 을 켜서 다 뜬 뒤 VS Code 를 다시 연다. 1장 윈도우 설치의 주의도 확인 |
 | `./mad build` 가 "컨테이너 안에서 실행" 이라고 함 | 먼저 `./mad dev` 로 들어간다 |
 | 다른 사람 토픽이 보임 | `echo $ROS_DOMAIN_ID` 를 확인하고 내 번호로 바꾼 뒤 컨테이너를 다시 연다 |
 | rviz2 화면이 안 뜸 (우분투) | 내 PC 터미널에서 `xhost +local:` 후 `cd ~/mad2027 && ./mad dev` |
